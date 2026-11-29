@@ -1,54 +1,21 @@
-# Learn more https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files
-
-# dependencies
+# Dependências e builds do app
 node_modules/
-
-backend/app_secrets.py
-backend/app_secrets.example.py
-
-# Expo
-.expo/
 dist/
 web-build/
-expo-env.d.ts
+.expo/
 
-# Native
-.kotlin/
-*.orig.*
-*.jks
-*.p8
-*.p12
-*.key
-*.mobileprovision
-
-# Metro
-.metro-health-check*
-
-# debug
-npm-debug.*
-yarn-debug.*
-yarn-error.*
-
-# macOS
-.DS_Store
-*.pem
-
-# local env files
-.env*.local
-
-# typescript
-*.tsbuildinfo
-
-# generated native folders
-/ios
-/android
-
-# python
-__pycache__/
-.venv/
-backend/.env
+# Variáveis locais (IP do backend)
 .env
+.env.*
 
-# segredos do backend (chave da OpenRouter)
+# Backend
+backend/.venv/
 backend/app_secrets.py
-backend/app_secrets.example.py
+backend/test-results.xml
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Sistema
+.DS_Store
+Thumbs.db
