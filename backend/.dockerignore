@@ -1,0 +1,17 @@
+# Nunca colocar a chave da OpenRouter dentro da imagem.
+# No servidor, ela é passada pela variável de ambiente OPENROUTER_API_KEY.
+app_secrets.py
+
+# Ambiente virtual e caches locais
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Testes rodam na CI, não precisam ir para a imagem
+tests/
+test-results.xml
+
+# Arquivos do Docker
+Dockerfile
+.dockerignore
