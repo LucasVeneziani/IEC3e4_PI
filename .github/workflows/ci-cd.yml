@@ -1,0 +1,251 @@
+# Pipeline de CI/CD do AppBrechó
+#
+# CI (Integração Contínua): roda em todo Pull Request para a main e em todo push na main.
+#   1. Obter o código
+#   2. Preparar o ambiente e instalar as dependências
+#   3. Executar os testes automatizados
+#   4. Construir a aplicação (build web do app + imagem Docker do backend)
+#   5. Armazenar os artefatos gerados
+#
+# CD (Implantação Contínua): roda SOMENTE depois de alterações na main
+# (merge de um PR) e SOMENTE se todas as etapas de CI passarem.
+#   6. Publicar a imagem no GitHub Container Registry (ghcr.io)
+#   7. Implantar no ambiente de homologação (Render)
+#   8. Verificar se a homologação está respondendo
+
+name: CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]   # abertura e atualização do PR
+  push:
+    branches: [main]                          # merge na main
+  workflow_dispatch:                          # botão "Run workflow" (execução manual)
+
+# Se um PR receber um novo push, cancela a execução antiga daquele PR.
+# Na main nunca cancela, para não interromper um deploy no meio.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Permissão mínima por padrão. O job de deploy pede mais só para ele.
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "22"
+  IMAGE_LOCAL: appbrecho-backend
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # CI 1: testes do backend (Python)
+  # ---------------------------------------------------------------------------
+  backend-testes:
+    name: Backend - testes
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Obter o código
+        uses: actions/checkout@v6
+
+      - name: Preparar o Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Instalar dependências
+        run: pip install -r requirements.txt
+
+      - name: Executar testes automatizados
+        run: pytest -v --junitxml=test-results.xml
+
+      - name: Armazenar relatório dos testes
+        if: always()   # guarda o relatório mesmo quando os testes falham
+        uses: actions/upload-artifact@v7
+        with:
+          name: relatorio-testes-backend
+          path: backend/test-results.xml
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # CI 2: validação e build do app (Expo / TypeScript)
+  # ---------------------------------------------------------------------------
+  app-build:
+    name: App - validacao e build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Obter o código
+        uses: actions/checkout@v6
+
+      - name: Preparar o Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Verificar tipos (TypeScript)
+        run: npm run typecheck
+
+      - name: Construir a versão web
+        run: npx expo export --platform web --output-dir dist
+        env:
+          # Endereço do backend embutido no build. Vem da variável do repositório
+          # HOMOLOG_URL; se ela não existir, usa localhost.
+          EXPO_PUBLIC_API_URL: ${{ vars.HOMOLOG_URL || 'http://localhost:8000' }}
+
+      - name: Armazenar o build web
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-web
+          path: dist/
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # CI 3: imagem Docker do backend
+  # Só roda se os dois jobs anteriores passarem (needs).
+  # ---------------------------------------------------------------------------
+  docker-build:
+    name: Backend - imagem Docker
+    runs-on: ubuntu-latest
+    needs: [backend-testes, app-build]
+    steps:
+      - name: Obter o código
+        uses: actions/checkout@v6
+
+      - name: Preparar o Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Construir a imagem
+        uses: docker/build-push-action@v7
+        with:
+          context: backend
+          tags: ${{ env.IMAGE_LOCAL }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          # Salva a imagem como arquivo .tar em vez de publicar
+          outputs: type=docker,dest=${{ runner.temp }}/backend-image.tar
+          # Cache de camadas entre execuções (deixa os builds seguintes mais rápidos)
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Testar a imagem (smoke test)
+        run: |
+          docker load --input "$RUNNER_TEMP/backend-image.tar"
+          docker run -d --name backend -p 8000:8000 -e DEMO_MODE=true "$IMAGE_LOCAL:$GITHUB_SHA"
+          for i in $(seq 1 20); do
+            if curl -fsS http://localhost:8000/health; then
+              echo; echo "Imagem respondeu em /health."
+              docker rm -f backend
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::A imagem não respondeu em /health."
+          docker logs backend
+          exit 1
+
+      - name: Armazenar a imagem
+        uses: actions/upload-artifact@v7
+        with:
+          name: backend-image
+          path: ${{ runner.temp }}/backend-image.tar
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # CD: publicação e implantação em homologação
+  # Só roda na main (push/merge ou execução manual) e só se o CI passar.
+  # Em Pull Requests este job aparece como "skipped".
+  # ---------------------------------------------------------------------------
+  deploy-homologacao:
+    name: Deploy - homologacao
+    runs-on: ubuntu-latest
+    needs: docker-build
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    environment:
+      name: homologacao
+      url: ${{ vars.HOMOLOG_URL }}
+    permissions:
+      contents: read
+      packages: write   # necessário para publicar no ghcr.io
+    steps:
+      - name: Baixar a imagem gerada no CI
+        uses: actions/download-artifact@v8
+        with:
+          name: backend-image
+          path: ${{ runner.temp }}
+
+      - name: Carregar a imagem
+        run: docker load --input "$RUNNER_TEMP/backend-image.tar"
+
+      - name: Entrar no GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publicar a imagem no ghcr.io
+        id: publicar
+        run: |
+          # O ghcr.io exige nome em minúsculas
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}-backend"
+          docker tag "$IMAGE_LOCAL:$GITHUB_SHA" "$IMAGE:$GITHUB_SHA"
+          docker tag "$IMAGE_LOCAL:$GITHUB_SHA" "$IMAGE:homologacao"
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:homologacao"
+          echo "image=$IMAGE:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Implantar no Render
+        env:
+          DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+          IMAGE: ${{ steps.publicar.outputs.image }}
+        run: |
+          if [ -z "$DEPLOY_HOOK" ]; then
+            echo "::warning::Secret RENDER_DEPLOY_HOOK_URL não configurado. Imagem publicada, deploy não acionado."
+            exit 0
+          fi
+          # O parâmetro imgURL diz ao Render exatamente qual imagem implantar
+          curl --fail-with-body -sS -G "$DEPLOY_HOOK" --data-urlencode "imgURL=$IMAGE"
+          echo
+          echo "Deploy de $IMAGE solicitado ao Render."
+
+      - name: Verificar a homologação
+        env:
+          HOMOLOG_URL: ${{ vars.HOMOLOG_URL }}
+        run: |
+          if [ -z "$HOMOLOG_URL" ]; then
+            echo "::warning::Variável HOMOLOG_URL não configurada. Verificação pulada."
+            exit 0
+          fi
+          # O Render leva alguns minutos para baixar e subir a imagem nova,
+          # e o plano gratuito pode estar "dormindo". Tenta por até 10 minutos.
+          sleep 60
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 30 "$HOMOLOG_URL/health"; then
+              echo; echo "Homologação no ar: $HOMOLOG_URL"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "::error::Homologação não respondeu em $HOMOLOG_URL/health."
+          exit 1
+
+      - name: Resumo
+        if: always()
+        run: |
+          {
+            echo "## Deploy em homologação"
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Imagem: \`${{ steps.publicar.outputs.image }}\`"
+            echo "- URL: ${{ vars.HOMOLOG_URL }}"
+          } >> "$GITHUB_STEP_SUMMARY"
