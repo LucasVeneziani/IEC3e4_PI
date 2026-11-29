@@ -11,19 +11,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Dependências primeiro: assim o Docker reaproveita esta camada
-# enquanto o requirements.txt não mudar.
+# Dependências
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 # Código da aplicação (o .dockerignore deixa de fora segredos, testes e o .venv).
 COPY . .
 
-# Não rodar como root dentro do container.
 RUN useradd --create-home appuser
 USER appuser
 
-# O Render (e outros provedores) informa a porta pela variável PORT.
 ENV PORT=8000
 EXPOSE 8000
 

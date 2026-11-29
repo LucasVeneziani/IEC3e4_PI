@@ -1,17 +1,16 @@
-# Pipeline de CI/CD do AppBrechó
+# Pipeline CI/₢D
 #
-# CI (Integração Contínua): roda em todo Pull Request para a main e em todo push na main.
-#   1. Obter o código
-#   2. Preparar o ambiente e instalar as dependências
-#   3. Executar os testes automatizados
-#   4. Construir a aplicação (build web do app + imagem Docker do backend)
-#   5. Armazenar os artefatos gerados
+# CI :  Pull Request para a main e push main
+#   1. Obtem o código
+#   2. Prepara o ambiente e instalar as dependências
+#   3. Executa os testes automatizados
+#   4. Constroi a aplicação (build web do app + imagem Docker do backend)
+#   5. Armazena  os artefatos gerados.. em tese
 #
-# CD (Implantação Contínua): roda SOMENTE depois de alterações na main
+# CD: apos alterações da main
 # (merge de um PR) e SOMENTE se todas as etapas de CI passarem.
-#   6. Publicar a imagem no GitHub Container Registry (ghcr.io)
-#   7. Implantar no ambiente de homologação (Render)
-#   8. Verificar se a homologação está respondendo
+#   6. Publicada a imagem no GitHub Container Registry (ghcr.io)
+#   7. Homologação para checagem de saúde
 
 name: CI/CD
 
@@ -23,13 +22,12 @@ on:
     branches: [main]                          # merge na main
   workflow_dispatch:                          # botão "Run workflow" (execução manual)
 
-# Se um PR receber um novo push, cancela a execução antiga daquele PR.
-# Na main nunca cancela, para não interromper um deploy no meio.
+# Cancelamento de PR em caso de um PR novo,
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Permissão mínima por padrão. O job de deploy pede mais só para ele.
+# Permissoes workflow, usando read
 permissions:
   contents: read
 
@@ -39,9 +37,10 @@ env:
   IMAGE_LOCAL: appbrecho-backend
 
 jobs:
-  # ---------------------------------------------------------------------------
+ 
   # CI 1: testes do backend (Python)
-  # ---------------------------------------------------------------------------
+ 
+
   backend-testes:
     name: Backend - testes
     runs-on: ubuntu-latest
@@ -73,9 +72,9 @@ jobs:
           path: backend/test-results.xml
           retention-days: 14
 
-  # ---------------------------------------------------------------------------
-  # CI 2: validação e build do app (Expo / TypeScript)
-  # ---------------------------------------------------------------------------
+  
+  # CI: validação e build do app (Expo / TypeScript)
+  
   app-build:
     name: App - validacao e build
     runs-on: ubuntu-latest
@@ -109,10 +108,10 @@ jobs:
           path: dist/
           retention-days: 14
 
-  # ---------------------------------------------------------------------------
-  # CI 3: imagem Docker do backend
+  
+  # imagem Docker do backend
   # Só roda se os dois jobs anteriores passarem (needs).
-  # ---------------------------------------------------------------------------
+  
   docker-build:
     name: Backend - imagem Docker
     runs-on: ubuntu-latest
@@ -161,11 +160,11 @@ jobs:
           path: ${{ runner.temp }}/backend-image.tar
           retention-days: 7
 
-  # ---------------------------------------------------------------------------
+  
   # CD: publicação e implantação em homologação
   # Só roda na main (push/merge ou execução manual) e só se o CI passar.
   # Em Pull Requests este job aparece como "skipped".
-  # ---------------------------------------------------------------------------
+  
   deploy-homologacao:
     name: Deploy - homologacao
     runs-on: ubuntu-latest
